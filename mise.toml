@@ -48,3 +48,15 @@ run = "target/release/hermes-wabot call"
 [tasks.worker-image]
 description = "Build the Hermes terminal image with FFmpeg, yt-dlp and an SSH client"
 run = "docker build --tag hermes-wabot-worker:local integrations/worker"
+
+[tasks.deploy-install]
+description = "Install the macOS release service and the owner's Ardon maintenance skill"
+run = "python scripts/deploy.py install"
+
+[tasks.deploy]
+description = "Queue a committed release to build, test and activate after calls end"
+run = 'python "$HOME/Library/Application Support/hermes-wabot/deploy.py" enqueue'
+
+[tasks.deploy-status]
+description = "Show the pending release, active commit and WhatsApp readiness"
+run = 'python "$HOME/Library/Application Support/hermes-wabot/deploy.py" status'

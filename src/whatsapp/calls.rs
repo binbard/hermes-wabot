@@ -3,6 +3,9 @@ use super::identity;
 use crate::{config::Config, conversation::Conversations, voice};
 use anyhow::{Context, Result};
 use std::{
+    fs::{File, OpenOptions},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -25,6 +28,41 @@ impl std::fmt::Display for DialFailure {
 }
 impl std::error::Error for DialFailure {}
 
+/// Held from the initial offer through hangup, including voice handovers.
+struct Reservation {
+    busy: Arc<AtomicBool>,
+    _gate: File,
+}
+impl Reservation {
+    fn acquire(path: &Path, busy: &Arc<AtomicBool>) -> Result<Self> {
+        let gate = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .context("open call reservation lock")?;
+        if let Err(error) = fs2::FileExt::try_lock_shared(&gate) {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                return Err(DialFailure("busy").into());
+            }
+            return Err(error.into());
+        }
+        busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .map_err(|_| DialFailure("busy"))?;
+        Ok(Self {
+            busy: busy.clone(),
+            _gate: gate,
+        })
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
+}
+
 pub struct Calls {
     client: Arc<Client>,
     config: Arc<Config>,
@@ -36,6 +74,12 @@ pub struct Calls {
     offering: Arc<Mutex<Option<(String, Jid)>>>,
 }
 impl Calls {
+    fn reserve(&self) -> Result<Reservation> {
+        let path = std::env::var_os("WABOT_CALL_LOCK")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| self.config.data_dir.join("calls.lock"));
+        Reservation::acquire(&path, &self.busy)
+    }
     pub fn dial(self: &Arc<Self>, number: String) -> Result<JoinHandle<Result<()>>> {
         self.dial_with_reason(number, None)
     }
@@ -45,19 +89,13 @@ impl Calls {
         reason: Option<String>,
     ) -> Result<JoinHandle<Result<()>>> {
         self.router.resolve(&number)?;
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(DialFailure("busy").into());
-        }
+        let reservation = self.reserve()?;
         let calls = self.clone();
         Ok(tokio::spawn(async move {
+            let _reservation = reservation;
             let result = calls.outgoing(number, reason).await;
             calls.hangup().await;
             *calls.handle.lock().unwrap() = None;
-            calls.busy.store(false, Ordering::Release);
             result
         }))
     }
@@ -231,33 +269,27 @@ impl EventHandler for Calls {
         let client = self.client.clone();
         // Track the task before shutdown can take it. The busy flag reserves media.
         let mut task = self.task.lock().unwrap();
-        if reject
-            || *self.shutdown.borrow()
-            || self
-                .busy
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-                .is_err()
-        {
+        let reservation = (!reject && !*self.shutdown.borrow()).then(|| self.reserve());
+        let Some(Ok(reservation)) = reservation else {
             tokio::spawn(async move {
                 let _ = client.voip().reject(&call).await;
             });
             return;
-        }
+        };
         let router = self.router.clone();
         let config = self.config.clone();
         let shutdown = self.shutdown.clone();
-        let busy = self.busy.clone();
         let handle = self.handle.clone();
         let offering = self.offering.clone();
         *offering.lock().unwrap() = Some((call_id.clone(), call_creator.clone()));
         *task = Some(tokio::spawn(async move {
+            let _reservation = reservation;
             let result = incoming(client, &call, config, router, shutdown, handle.clone()).await;
             if let Err(error) = result {
                 log::warn!("incoming call failed: {error}");
             }
             *handle.lock().unwrap() = None;
             *offering.lock().unwrap() = None;
-            busy.store(false, Ordering::Release);
         }));
     }
 }
@@ -385,6 +417,22 @@ fn should_decline(call: &IncomingCall, stopping: bool, accept_video: bool) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_and_calls_exclude_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gate");
+        let busy = Arc::new(AtomicBool::new(false));
+        let call = Reservation::acquire(&path, &busy).unwrap();
+        assert!(Reservation::acquire(&path, &busy).is_err());
+        let deploy = OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(fs2::FileExt::try_lock_exclusive(&deploy).is_err());
+        drop(call);
+        fs2::FileExt::try_lock_exclusive(&deploy).unwrap();
+        assert!(Reservation::acquire(&path, &busy).is_err());
+        drop(deploy);
+        assert!(Reservation::acquire(&path, &busy).is_ok());
+    }
 
     fn offer(group: bool, video: bool) -> IncomingCall {
         IncomingCall::builder()

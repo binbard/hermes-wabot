@@ -78,6 +78,11 @@ def instructions(route, job):
             + "This is a shared group call. Give a speakable answer suitable for everyone."
         )
     if authorize(route)["owner"] == route["sender"]:
+        if route["agent"] == "ardon":
+            text += (
+                "For a request to maintain or deploy Wabot itself, load the wabot-maintenance "
+                "skill if installed and use the existing Hermes terminal and file tools. "
+            )
         text += (
             "For an explicit request to create a new agent, choose a subscription voice "
             "(arbor, breeze, cove, ember, juniper, maple, sol, spruce, vale) and return "

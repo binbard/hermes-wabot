@@ -99,3 +99,25 @@ Rust owns [call and message transport](src/whatsapp), [routing](src/conversation
 Integration checks used a native Hermes gateway with a local model fixture to trim a mounted video through the terminal tool and verify the MP4 in the WhatsApp outbox. n8n 2.50.9 ran the published rule and incident workflows against a test receiver. Gatus sent both outage and recovery transitions.
 
 The local tests exercise caller permissions, handovers, promotion to a group, interrupted playback, late attachments, jobs during live audio, delivery receipts and incident recovery. Keep phone acceptance separate. On a test number, verify direct and group audio in both directions, add a participant mid-call, play a delivered clip and voice note, then let an alert call go unanswered. These checks require a real linked device and a subscription-enabled voice session.
+
+## Let Ardon maintain the bot
+
+On a macOS host, the owner's private Ardon profile can use its native Hermes file, terminal and skills tools to change Wabot. For example, message Ardon or ask during a private call, “Add a command that shows my current voice, test it, commit it, and deploy it.” Each other caller gets a separately scoped profile, including callers whose default agent is also Ardon.
+
+From the checkout containing the private roster and linked device, run the following once. Stop any manually started listener when its call ends before installation. The install needs a local-terminal Ardon profile on the same Mac, and a signed-in macOS user session for launchd.
+
+```sh
+mise run deploy-install HEAD
+mise run deploy-status
+```
+
+The installer builds and tests the chosen baseline, starts it under launchd, verifies WhatsApp readiness, and installs the maintenance skill in the owner's Ardon profile. Keep this checkout in place for its runtime configuration and databases. The agent edits a separate Git worktree. To deploy a later commit from any local branch, use the original checkout.
+
+```sh
+mise run deploy <commit>
+mise run deploy-status
+```
+
+Every candidate gets its own source snapshot, binary and Python environment. The host runs the locked mise checks, tests and release build before touching the listener. An active call can finish while the build runs. At cutover the host holds the call lock, asks launchd to restart the listener, and gives the candidate 90 seconds to report a connected WhatsApp worker. If startup fails, it restores and checks the previous release. Pairing, pending jobs and attachments stay in the shared runtime directory. Changes to persistent data must remain readable by the previous release for rollback to work.
+
+Inspect `phase`, `active`, `requested` and `whatsapp_ready` with `mise run deploy-status`. The private host directory `~/Library/Application Support/hermes-wabot/` contains the release snapshots, installed controller, `work.log` and `listen.log`. The launchd jobs are `local.hermes-wabot.listener` and `local.hermes-wabot.deploy`. The controller and private profile skill are installed host files. Routine bot releases change the running Rust and Python application.

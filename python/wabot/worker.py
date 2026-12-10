@@ -175,8 +175,11 @@ class Supervisor:
         app = web.Application(client_max_size=32768)
 
         async def health(request):
+            status = {"alive": True, "whatsapp": self.ready()}
+            if release := os.getenv("WABOT_RELEASE"):
+                status.update(release=release, listener_pid=os.getppid())
             return web.json_response(
-                {"alive": True, "whatsapp": self.ready()},
+                status,
                 status=503 if request.path == "/ready" and not self.ready() else 200,
             )
 
