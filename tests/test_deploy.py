@@ -1,4 +1,6 @@
 import fcntl
+import io
+import json
 import subprocess
 import tempfile
 import threading
@@ -19,6 +21,29 @@ class DeploymentTests(unittest.TestCase):
         self.state = dict(active="old", trial=None, phase="ready")
         deploy.save("state.json", self.state)
         deploy.save("host.json", dict(mise="mise", repo="/repo"))
+
+    def test_health_requires_the_ready_worker_of_the_selected_release(self):
+        deploy.save("boot.json", {"release": "new", "pid": 100})
+        healthy = dict(alive=True, whatsapp=True, release="new", listener_pid=100)
+        cases = [
+            (healthy, True),
+            (dict(healthy, whatsapp=False), False),
+            (dict(healthy, listener_pid=90), False),
+            (dict(healthy, release="old"), False),
+            ([], False),
+        ]
+        for body, expected in cases:
+            with (
+                self.subTest(body=body),
+                patch(
+                    "urllib.request.urlopen",
+                    return_value=io.BytesIO(json.dumps(body).encode()),
+                ),
+            ):
+                self.assertEqual(
+                    deploy.check_ready({"ready": "http://localhost/ready"}, "new"),
+                    expected,
+                )
 
     def test_cutover_waits_for_call_and_verifies_the_target(self):
         trying = threading.Event()

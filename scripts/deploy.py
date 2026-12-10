@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import fcntl
+import http.client
 import json
 import os
 import plistlib
@@ -115,8 +116,10 @@ def check_ready(settings, sha):
         if boot["release"] != sha:
             return False
         with urllib.request.urlopen(settings["ready"], timeout=2) as response:
-            status = json.load(response)
-        if status.get("whatsapp") is not True:
+            status = json.loads(response.read(4096))
+        if not isinstance(status, dict) or not all(
+            status.get(key) is True for key in ("alive", "whatsapp")
+        ):
             return False
         if "release" in status:
             return (
@@ -129,7 +132,7 @@ def check_ready(settings, sha):
             output("/bin/ps", "-o", "ppid=", "-p", p) == str(boot["pid"])
             for p in workers.split()
         )
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
         return False
 
 
