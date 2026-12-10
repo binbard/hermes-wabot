@@ -1,0 +1,101 @@
+# Hermes Wabot
+
+Talk to Hermes through a WhatsApp call or send it a message. The Rust process owns the linked device, verifies the caller, selects the agent and clocks the call audio. Hermes Talk supplies subscription voice. Hermes Agent runs the work. A long edit, research task or deployment can keep running after a handover or hangup.
+
+## Run it
+
+Use an always-on macOS or Linux host with Docker, mise, the Hermes CLI and a WhatsApp account you can link. The Hermes gateway must support profile routing and the Runs API. The development setup used Hermes revision `a6d60ed` as its API reference. Cargo and uv lock the WhatsApp and voice dependencies.
+
+1. Install the project tools and build the private worker image.
+
+   ```sh
+   mise trust
+   mise install
+   mise run setup
+   mise run worker-image
+   ```
+
+2. Create the roster with your own international numbers. Replace the example numbers below. The optional second number gets Dumo as its only agent. The command creates a private roster and notification token.
+
+   ```sh
+   mise run init --owner +12025550100 --friend +12025550101
+   mise run config-check
+   mise run profiles --create
+   ```
+
+   New profiles get a Hermes home, persona, voice, execution backend and unique gateway key. Existing profiles keep their configuration. Supply their keys using the variables printed by `mise run profiles`. Private profiles get a read-only input mount and a writable output mount. A second person using Dumo gets their own private Dumo profile. Group profiles get separate homes, disabled user memory and an empty API toolset. Keep group profiles free of private plugins, skills with credentials and MCP servers.
+
+3. Configure reasoning in the Hermes homes. Use `hermes -p <profile> setup` for each required profile, or set the common model options in the project environment before creating profiles. Provider credentials belong in the corresponding Hermes homes. Run `codex login` under the OS account that runs Wabot for Talk's subscription voice. The voice login and reasoning backend are configured independently.
+
+4. Enable Hermes's API server on the gateway host. Set `API_SERVER_ENABLED=true` and a private `API_SERVER_KEY` in the **default Hermes home’s** environment. Enable `gateway.multiplex_profiles` in that home, then start its gateway or restart your existing gateway service to load the changes.
+
+   ```sh
+   hermes -p default config set gateway.multiplex_profiles true
+   hermes -p default gateway run
+   ```
+
+   Wabot defaults to `http://127.0.0.1:8642/p/<profile>`. A dedicated gateway can use a per-profile URL instead. Use HTTPS for a remote endpoint and provide the corresponding workspace mounts on its worker host. Configuration examples are in [.env.example](.env.example).
+
+5. In a second terminal, check profile connectivity and start WhatsApp. On the first run, scan the QR from **WhatsApp → Linked devices → Link a device**.
+
+   ```sh
+   mise run doctor
+   mise run listen
+   ```
+
+   The default device database is `data/whatsapp.db`. A new installation has its own pairing. For unattended operation, supervise `mise run listen` with launchd or systemd, set the project as the working directory, and restart on exit. Configure the same service account and environment used for the voice login.
+
+## What you can ask
+
+| Request | How it runs |
+| --- | --- |
+| “Hand over to Adria.” | Rust checks the caller’s grants and switches the live Talk session on the same WhatsApp call. New calls start on the configured default. |
+| “Create Hazel, a patient assistant with a warm voice.” | In a private owner conversation, Hermes chooses a supported voice and writes the persona. The bridge provisions the native private and group profiles. Use `.user grant <phone> hazel` to give access. Granting a friend access may need `mise run profiles --create` to create that person's private home. |
+| “Trim the video I sent, use the audio from my last message, and send the clip here.” | Hermes receives scoped input paths and can run FFmpeg in its worker. The bridge uploads the output and returns a WhatsApp send ID. Replying to the original file distinguishes it from other recent files. A request for a forthcoming file can wait up to two minutes. |
+| “Send me this YouTube clip while we talk.” | Hermes can use yt-dlp and FFmpeg to produce a playable MP4 and deliver it privately. The source must be accessible from the worker. The sample per-file limit is 50 MB. |
+| “Read this task aloud and send me the voice note.” | Hermes can use its configured TTS provider or the worker's local synthesizer, then encode Ogg Opus. WhatsApp voice notes and live Talk voice have independent voice settings. |
+| “Upload this photo to my backup server” or “Check whether FFmpeg is installed on preview.” | Configure a verified SSH host, account and credential for that private profile. Hermes uses its terminal for the transfer, inspection or installation. Provide Docker access on the intended deployment host for repository deployments. |
+| “Message Priya at work that the edit is ready.” | Create `config/contacts.json` from the example with the requester's number and their recipient aliases. The model sees aliases. The bridge resolves the chosen alias and rechecks its number before sending. |
+| “Call me if photo-backup has been down ten minutes, but message me overnight.” | The private owner agent can update the same n8n Data Table an operator edits. An unanswered alert call falls back to a private message. |
+
+Hermes supplies its own tools, approval policy, model and skills. The worker image includes FFmpeg, espeak-ng, yt-dlp, Git and an SSH client. Give each operator profile the credentials, destination and permissions needed for its tasks. A non-owner's profile has its own workspace and credentials.
+
+## Calls and job control
+
+One linked account handles one live call at a time. A group offer uses the authenticated inviter’s grants. When your friend invites the bot, the room hears Dumo. Group calls use shared audio and a group-specific session. Private files, contact sends and owner actions go through a DM or direct call. Video offers are answered with audio. A direct call promoted to a group discards private playback and opens a group voice session.
+
+The audio reader, playback clock and Hermes job worker run independently. Callers can interrupt, hand over, or finish while a task runs. A farewell drains through the playback clock before hangup. In a group, one participant saying goodbye does not close the room. During a call the agent speaks its answers. An explicit request such as “text me the link” or “send Priya the clip” delivers that item in WhatsApp. If a private background result is still waiting when the caller hangs up or hands over, it goes to the originating contact by DM. The durable outbox records the send ID returned by WhatsApp. After a process crash an interrupted delivery is marked `unknown` to avoid sending it twice.
+
+| Command | Purpose |
+| --- | --- |
+| `.bots`, `.who`, `.as adria`, `.default dumo` | Show allowed agents, inspect the current agent, switch, or set the default within the caller's grants. |
+| `.jobs`, `.job status <id>` | Show recent private jobs and inspect a run, including pending Hermes controls. |
+| `.job steer <id> <message>`, `.job stop <id>` | Correct or stop a run. A spoken correction can target the same Hermes run. |
+| `.job approve <id> <request-id> <generation> once` | Respond to a specific pending approval. Use `deny` to decline. For a clarification use `.job clarify <id> <request-id> <generation> <answer>`. |
+| `.user grant <phone> <agent>`, `.user revoke <phone> <agent>`, `.reload` | Owner controls for grants and roster reload. Change a user's default before revoking that agent. |
+
+## n8n and Gatus
+
+1. In n8n, import [rules.csv](integrations/n8n/rules.csv) as a Data Table. Set `delay_minutes` to Number and the other columns to String. Keep one row per Gatus endpoint name, with a timezone and 24-hour call window. The day, night and recovery values each accept `call`, `message` or `off`.
+2. Import the [incident workflow](integrations/n8n/incidents.json) and [rule editor](integrations/n8n/edit-rule.json). Select the same table in **Read rules** and **Save rule**.
+3. Set Header Auth credentials named `Authorization` with values of the form `Bearer <secret>`. Use separate secrets for the Gatus inbound webhook, the owner rule-editor webhook and n8n’s requests to the bridge. The bridge credential must match `WABOT_NOTIFY_TOKEN`. Bind the credentials to their respective nodes and publish both workflows.
+4. Set `WABOT_N8N_RULE_URL` to the published `/webhook/wabot-rule` URL and `WABOT_N8N_RULE_TOKEN` to its secret. Set the HTTP Request nodes to the bridge address reachable from n8n. The template targets Docker Desktop’s `host.docker.internal:8791`. For separate hosts or containers, use a private reachable address, bind `WABOT_BIND` to that interface and secure the connection.
+5. Load the [Gatus configuration](integrations/gatus/config.yaml) with `WABOT_N8N_WEBHOOK` set to the published `/webhook/wabot-gatus` URL, plus `GATUS_N8N_TOKEN`, `BACKUP_HEALTH_URL` and `WABOT_READY_URL`. Configure a second Gatus notification provider for the bridge’s own outage if you want to be reachable while WhatsApp is offline.
+
+For general workflow authoring, connect n8n’s workflow-management MCP server to the owner’s private Hermes profile. The bundled voice integration writes notification rules directly.
+
+Gatus records outages and recoveries. n8n evaluates active incidents every minute, applies the rule, and queues an expiring owner notification. Repeated transitions for an active incident reuse its episode. A recovery supersedes queued outage notifications. Other n8n workflows can submit a notification with `POST /v1/notifications` using `id`, `channel`, `text` and Unix `expires`. Inspect `GET /v1/notifications/<id>` for its dispatch outcome. `GET /health` reports worker liveness and `GET /ready` checks for a recent linked-device heartbeat.
+
+## Development and verification
+
+```sh
+mise run check
+mise run test
+mise run build
+```
+
+Rust owns [call and message transport](src/whatsapp), [routing](src/conversation.rs) and [playback](src/voice). The Python adapter owns [subscription voice](python/wabot/voice.py), [Hermes Runs](python/wabot/runs.py) and the [SQLite job and delivery ledger](python/wabot/store.py). It communicates with the transport over local process pipes. The [architecture proposal](PROPOSAL.md) includes the rationale and the phone acceptance scenarios.
+
+Integration checks used a native Hermes gateway with a local model fixture to trim a mounted video through the terminal tool and verify the MP4 in the WhatsApp outbox. n8n 2.50.9 ran the published rule and incident workflows against a test receiver. Gatus sent both outage and recovery transitions.
+
+The local tests exercise caller permissions, handovers, promotion to a group, interrupted playback, late attachments, jobs during live audio, delivery receipts and incident recovery. Keep phone acceptance separate. On a test number, verify direct and group audio in both directions, add a participant mid-call, play a delivered clip and voice note, then let an alert call go unanswered. These checks require a real linked device and a subscription-enabled voice session.

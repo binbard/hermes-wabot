@@ -1,0 +1,25 @@
+alerting:
+  custom:
+    url: "${WABOT_N8N_WEBHOOK}"
+    method: POST
+    headers:
+      Content-Type: application/json
+      Authorization: "Bearer ${GATUS_N8N_TOKEN}"
+    body: '{"service":"[ENDPOINT_NAME]","phase":"[ALERT_TRIGGERED_OR_RESOLVED]"}'
+endpoints:
+  - name: photo-backup
+    url: "${BACKUP_HEALTH_URL}"
+    interval: 30s
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: custom
+        failure-threshold: 1
+        success-threshold: 2
+        send-on-resolved: true
+  - name: whatsapp-bridge
+    url: "${WABOT_READY_URL}"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    # Configure an independent Gatus alert provider for bridge outages.

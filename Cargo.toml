@@ -1,0 +1,25 @@
+[package]
+name = "hermes-wabot"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Permissioned WhatsApp calls, messaging, and Hermes runs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+dotenvy = "0.15"
+env_logger = "0.11"
+fs2 = "0.4"
+log = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+qr2term = "0.3"
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "d9f78b806f1f4ca80c8008caa5846e5d542c2c55", features = ["voip-mlow", "voip-relay-native"] }
+
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3"

@@ -1,0 +1,207 @@
+{
+  "name": "WhatsApp incident notifications",
+  "nodes": [
+    {
+      "name": "Gatus transition",
+      "id": "83fc0593-1b17-4251-b743-1cdd1ea36463",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "wabot-gatus",
+        "httpMethod": "POST",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "81ca27a6-c07b-4784-ab14-f251d4cbebc3"
+    },
+    {
+      "name": "Record transition",
+      "id": "6e48e69c-a09d-4c1b-a27d-06ea55f4d206",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8791/v1/incidents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {service: $json.body.service, phase: $json.body.phase} }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "name": "Evaluate each minute",
+      "id": "f4fc4842-0082-4f7d-a9a0-074ff7404da1",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        240
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Read incidents",
+      "id": "963f0a1c-6669-4a3a-8daf-d7d17c67b8ff",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        240
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8791/v1/incidents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "name": "Read rules",
+      "id": "0a874601-8518-4e5f-aef2-01e992dfc1d5",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        440,
+        240
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RULES_TABLE_ID",
+          "mode": "id"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "name": "Choose notifications",
+      "id": "d99b07c2-377c-4eea-87ff-ee747a7eaf83",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        240
+      ],
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(item => item.json);\nconst incidents = $('Read incidents').first().json.incidents;\nconst now = Date.now() / 1000;\nconst result = [];\nfor (const incident of incidents) {\n  const matches = rows.filter(rule => rule.service === incident.service);\n  if (matches.length !== 1) continue;\n  const rule = matches[0];\n  const recovered = incident.phase === 'RESOLVED';\n  const minutes = Number(rule.delay_minutes);\n  if (!Number.isFinite(minutes) || minutes < 0 || (!recovered && now < incident.opened + minutes * 60)) continue;\n  if (![rule.call_from, rule.call_until].every(t => /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(t))) continue;\n  let clock;\n  try {\n    clock = new Intl.DateTimeFormat('en-GB', {timeZone: rule.timezone, hour:'2-digit', minute:'2-digit', hourCycle:'h23'}).format(new Date());\n  } catch { continue; }\n  const [from, until] = [rule.call_from, rule.call_until];\n  const inWindow = from === until || (from < until ? from <= clock && clock < until : clock >= from || clock < until);\n  const channel = recovered ? rule.recovery : (inWindow ? rule.day : rule.night);\n  if (!['call','message'].includes(channel)) continue;\n  result.push({json:{id: incident.episode + '-' + incident.phase, channel,\n    text: incident.service + (recovered ? ' has recovered.' : ' is down.'),\n    expires: Math.floor(now) + 180, incident:{episode:incident.episode,phase:incident.phase}}});\n}\nreturn result;"
+      }
+    },
+    {
+      "name": "Notify owner",
+      "id": "98543e5c-1471-441d-bd5a-4f16f1d493a8",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        240
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8791/v1/notifications",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3
+    }
+  ],
+  "connections": {
+    "Gatus transition": {
+      "main": [
+        [
+          {
+            "node": "Record transition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate each minute": {
+      "main": [
+        [
+          {
+            "node": "Read incidents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read incidents": {
+      "main": [
+        [
+          {
+            "node": "Read rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read rules": {
+      "main": [
+        [
+          {
+            "node": "Choose notifications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose notifications": {
+      "main": [
+        [
+          {
+            "node": "Notify owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

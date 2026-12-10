@@ -1,0 +1,50 @@
+[env]
+_.file = { path = ".env", optional = true }
+
+[tools]
+rust = "1.99.0"
+python = "3.11.16"
+uv = "0.13.4"
+
+[tasks.setup]
+description = "Install the pinned voice adapter and its dependencies"
+run = "uv sync --locked"
+
+[tasks.build]
+run = "cargo build --locked --release"
+
+[tasks.test]
+depends = ["setup"]
+run = ["cargo test --locked", "PYTHONPATH=python uv run --locked python -m unittest discover -s tests -v"]
+
+[tasks.check]
+depends = ["setup"]
+run = ["cargo fmt --check", "cargo clippy --locked --all-targets -- -D warnings", "uv run --locked ruff check python scripts tests", "uv run --locked ruff format --check python scripts tests"]
+
+[tasks.listen]
+depends = ["build", "setup"]
+run = "target/release/hermes-wabot listen"
+
+[tasks.doctor]
+depends = ["build", "setup"]
+run = "target/release/hermes-wabot check"
+
+[tasks.config-check]
+run = "cargo run --locked -- config-check"
+
+[tasks.init]
+description = "Create the private roster using --owner and optional --friend"
+run = "PYTHONPATH=python python3 scripts/configure.py init"
+
+[tasks.profiles]
+depends = ["setup"]
+description = "List required Hermes profiles, or create missing ones with --create"
+run = "PYTHONPATH=python uv run --locked python scripts/configure.py profiles"
+
+[tasks.call]
+depends = ["setup", "build"]
+run = "target/release/hermes-wabot call"
+
+[tasks.worker-image]
+description = "Build the Hermes terminal image with FFmpeg, yt-dlp and an SSH client"
+run = "docker build --tag hermes-wabot-worker:local integrations/worker"

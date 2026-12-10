@@ -1,0 +1,2 @@
+service,delay_minutes,timezone,call_from,call_until,day,night,recovery
+photo-backup,10,Asia/Kolkata,07:00,22:00,call,message,message

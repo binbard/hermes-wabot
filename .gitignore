@@ -1,0 +1,14 @@
+/target/
+/.venv/
+/.env
+/config/bot.json
+/data/
+*.db
+*.db-shm
+*.db-wal
+__pycache__/
+*.pyc
+.DS_Store
+
+/config/contacts.json
+/.mise/
