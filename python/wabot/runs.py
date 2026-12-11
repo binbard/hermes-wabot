@@ -11,7 +11,14 @@ from urllib.parse import quote, urlparse
 import aiohttp
 
 from . import profiles, rules
-from .common import BridgeError, authorize, contacts, data_dir, profile_name
+from .common import (
+    BridgeError,
+    authorize,
+    contacts,
+    data_dir,
+    maintenance_context,
+    profile_name,
+)
 
 
 def endpoint(route):
@@ -77,19 +84,16 @@ def instructions(route, job):
             text
             + "This is a shared group call. Give a speakable answer suitable for everyone."
         )
-    if authorize(route)["owner"] == route["sender"]:
-        if route["agent"] == "ardon":
-            text += (
-                "For a request to maintain or deploy Wabot itself, load the wabot-maintenance "
-                "skill if installed and use the existing Hermes terminal and file tools. "
-            )
+    cfg = authorize(route)
+    text += maintenance_context(route, cfg, voice=False)
+    if cfg["owner"] == route["sender"]:
         text += (
             "For an explicit request to create a new agent, choose a subscription voice "
             "(arbor, breeze, cove, ember, juniper, maple, sol, spruce, vale) and return "
             '{"create_agent":{"id":"short-id","name":"Display name","voice":"cove",'
             '"instructions":"Personality and role"}}. The bridge uses the native Hermes profile CLI. '
         )
-    if authorize(route)["owner"] == route["sender"] and os.getenv("WABOT_N8N_RULE_URL"):
+    if cfg["owner"] == route["sender"] and os.getenv("WABOT_N8N_RULE_URL"):
         text += (
             "For an explicit request to change an outage notification rule, return exactly a JSON object "
             "with alert_rule containing service, delay_minutes (integer), timezone (IANA), call_from and "

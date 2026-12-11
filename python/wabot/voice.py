@@ -12,7 +12,7 @@ from talk_live_realtime import LiveRealtimeSession
 
 from .audio import PCMConverter, PCMFrames
 from .call_session import live_call
-from .common import BridgeError, emit
+from .common import BridgeError, authorize, emit, maintenance_context
 from .lifecycle import CallLifecycle
 from .store import Store
 from .worker import input_lines
@@ -61,6 +61,8 @@ class Voice:
         )
         if self.route["group_call"]:
             intro += " This is a shared group call."
+        else:
+            intro += maintenance_context(self.route, authorize(self.route), voice=True)
         try:
             await self.session.connect(
                 rt.SessionSetup(config.model, config.voice, intro)
@@ -129,23 +131,31 @@ class Voice:
                 convert = PCMConverter(24000, 16000)
                 self.life.observe({"type": "clear"})
                 emit("clear")
-            elif isinstance(event, rt.Transcript) and (
-                event.final or event.finality == "item"
-            ):
+            elif isinstance(event, rt.Transcript):
+                # Subscription captions can be individual words. A delegation
+                # often arrives between the last word and the complete turn.
+                if not event.final:
+                    if event.role == rt.TranscriptRole.USER and (
+                        self.turn is None or "text" in self.turn
+                    ):
+                        self.turn = dict(allowed=None)
+                    continue
                 role, text = event.role.value, event.text.strip()
                 if not text:
                     continue
-                key = (role, event.item_id or event.event_id or str(event.end_ms), text)
-                if key in self.seen:
-                    continue
-                self.seen.append(key)
+                identity = event.item_id or event.event_id or event.end_ms
+                if identity is not None:
+                    key = (role, identity, text)
+                    if key in self.seen:
+                        continue
+                    self.seen.append(key)
                 self.history.append(f"{role}: {text[:450]}")
                 self.life.transcript(role, text)
                 token = uuid.uuid4().hex
                 if role == "user":
-                    self.turn = dict(
-                        token=token, text=text, allowed=None, created=self.life.clock()
-                    )
+                    if self.turn is None or "text" in self.turn:
+                        self.turn = dict(allowed=None)
+                    self.turn.update(token=token, text=text, created=self.life.clock())
                 emit(
                     "transcript",
                     role=role,
@@ -157,9 +167,7 @@ class Voice:
                 # Only the actual caller transcript can authorize Hermes work. Wait for the
                 # Rust router to distinguish a handover/control from an ordinary task.
                 self.pending[event.delegation_id] = dict(
-                    turn=self.turn
-                    if self.turn and not self.turn.get("claimed")
-                    else None,
+                    turn=self.turn,
                     created=asyncio.get_running_loop().time(),
                 )
             elif isinstance(event, rt.ProviderFailure) and event.terminal:
@@ -188,12 +196,17 @@ class Voice:
                 continue
             if event.get("session_key") != self.route["session_key"]:
                 continue
-            if (
-                kind == "speech_route"
-                and self.turn
-                and self.turn["token"] == event.get("turn")
-            ):
-                self.turn["allowed"] = event["allowed"]
+            if kind == "speech_route":
+                # Another utterance can start before Rust replies for the one
+                # a delegation is waiting on. Match the exact completed turn.
+                turns = [
+                    self.turn,
+                    *(pending["turn"] for pending in self.pending.values()),
+                ]
+                for turn in turns:
+                    if turn and turn.get("token") == event["turn"]:
+                        turn["allowed"] = event["allowed"]
+                        break
             if kind == "context":
                 self.life.message_activity()
                 await self.context(
@@ -244,12 +257,15 @@ class Voice:
                             continue
                     self.life.observe(dict(type="toolResult", callId=delegation))
                 else:
-                    turn = pending["turn"] or self.turn
+                    if pending["turn"] is None:
+                        pending["turn"] = self.turn
+                    turn = pending["turn"]
                     age = asyncio.get_running_loop().time() - pending["created"]
-                    if (not turn or turn["allowed"] is None) and age < 2:
+                    if (not turn or turn["allowed"] is None) and age < 8:
                         continue
                     if (
                         turn
+                        and turn.get("text")
                         and turn["allowed"]
                         and self.life.clock() - turn["created"] < 12
                         and not turn.get("claimed")
@@ -267,7 +283,11 @@ class Voice:
                         )
                         self.life.observe(dict(type="toolCall", callId=delegation))
                         continue
-                    result = "No new authorized work request."
+                    result = (
+                        "The complete caller request was unavailable. Ask the caller to repeat it."
+                        if not turn or not turn.get("text")
+                        else "No new authorized work request."
+                    )
                 await self.session.send(
                     [
                         rt.SubmitDelegationResult(

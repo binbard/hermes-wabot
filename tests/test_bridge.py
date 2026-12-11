@@ -17,7 +17,7 @@ from wabot.call_session import live_call
 from wabot.common import BridgeError, profile_name
 from wabot.lifecycle import CallLifecycle, wants_to_end
 from wabot.rules import validate
-from wabot.runs import parse_output, run_job, workspace
+from wabot.runs import instructions, parse_output, run_job, workspace
 from wabot.store import Store
 from wabot.voice import Voice
 from wabot.worker import Supervisor
@@ -100,6 +100,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             )
             data = await req.json()
             self.assertIn("available input files", data["instructions"].lower())
+            self.assertIn(str(Path.cwd()), data["instructions"])
+            self.assertIn("wabot-maintenance", data["instructions"])
             requests.append(data)
             return web.json_response({"run_id": "run-1"}, status=202)
 
@@ -217,7 +219,32 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         res = await client.post("/v1/notifications", json=notify, headers=headers)
         self.assertEqual((await res.json())["state"], "superseded")
 
-    async def test_voice_keeps_consuming_pcm_while_a_job_runs(self):
+    def test_maintenance_context_is_scoped_to_the_private_owner_profile(self):
+        from wabot.common import maintenance_context
+
+        friend = next(
+            sender for sender in self.cfg["users"] if sender != self.cfg["owner"]
+        )
+        self.cfg["users"][friend]["allowed"].append("ardon")
+        self.cfg_path.write_text(json.dumps(self.cfg))
+        for route in (
+            dict(self.route, sender=friend),
+            dict(self.route, group_call=True),
+        ):
+            self.assertEqual(maintenance_context(route, self.cfg, voice=True), "")
+            prompt = instructions(route, "check")
+            self.assertNotIn("wabot-maintenance", prompt)
+            self.assertNotIn(str(Path.cwd()), prompt)
+
+        other = dict(self.route, agent="adria", personality="adria")
+        for voice in (True, False):
+            hint = maintenance_context(other, self.cfg, voice=voice)
+            self.assertIn(".as ardon", hint)
+            self.assertNotIn(str(Path.cwd()), hint)
+        self.cfg["users"][self.cfg["owner"]]["allowed"].remove("ardon")
+        self.assertEqual(maintenance_context(other, self.cfg, voice=True), "")
+
+    async def test_voice_delegates_the_complete_turn_and_keeps_consuming_pcm(self):
         queue = asyncio.Queue()
         commands = []
 
@@ -248,34 +275,82 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         ):
             task = asyncio.create_task(voice.run())
             try:
-                await queue.put(
-                    rt.Transcript(
+
+                def caption(text, final=False, ident=None):
+                    return rt.Transcript(
                         rt.TranscriptRole.USER,
-                        "Compare the two clips",
-                        True,
+                        text,
+                        final,
                         rt.TranscriptProvenance.INPUT_AUDIO,
-                        item_id="u1",
+                        finality="turn" if final else "item",
+                        item_id=ident,
+                    )
+
+                # An older, already routed turn must not become the new delegation.
+                await queue.put(caption("What time is it?", True, "previous"))
+                for _ in range(100):
+                    if voice.turn and voice.turn.get("text"):
+                        break
+                    await asyncio.sleep(0.01)
+                voice.turn["allowed"] = True
+                for word in (
+                    " Please",
+                    " improve",
+                    " yourself",
+                    " by",
+                    " adding",
+                    " a",
+                    " command",
+                ):
+                    await queue.put(caption(word))
+                await queue.put(
+                    rt.DelegationRequested(
+                        "delegate1", prompt="untrusted provider summary"
                     )
                 )
                 for _ in range(100):
-                    if voice.turn:
+                    if voice.pending:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertNotIn("text", voice.turn)
+                self.assertIn(
+                    "request client delegation", voice.session.setup.instructions
+                )
+                self.assertFalse(self.store.db.execute("SELECT 1 FROM jobs").fetchone())
+                self.assertNotIn('"text": "command"', out.getvalue())
+                request = "Please improve yourself by adding a command."
+                await queue.put(caption(request, True, "u1"))
+                await queue.put(caption(request, True, "u1"))
+                for _ in range(100):
+                    if voice.turn.get("text") == request:
+                        break
+                    await asyncio.sleep(0.01)
+                request_token = voice.turn["token"]
+                # Start the next utterance before the router acknowledges this one.
+                await queue.put(caption(" Next"))
+                for _ in range(100):
+                    if "text" not in voice.turn:
                         break
                     await asyncio.sleep(0.01)
                 voice.push(
                     dict(
                         type="speech_route",
                         allowed=True,
-                        turn=voice.turn["token"],
+                        turn=request_token,
                         session_key=self.route["session_key"],
                     )
                 )
-                await queue.put(rt.DelegationRequested("delegate1"))
                 for _ in range(100):
                     if self.store.db.execute("SELECT 1 FROM jobs").fetchone():
                         break
                     await asyncio.sleep(0.01)
                 job = self.store.db.execute("SELECT * FROM jobs").fetchone()
                 self.assertIsNotNone(job)
+                body = json.loads(job["body"])
+                self.assertEqual(body["message"]["text"], request)
+                self.assertEqual(
+                    body["recent_call_context"].count("user: " + request), 1
+                )
                 voice.push(
                     dict(type="audio", data=base64.b64encode(bytes(1920)).decode())
                 )
