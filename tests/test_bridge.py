@@ -100,7 +100,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             )
             data = await req.json()
             self.assertIn("available input files", data["instructions"].lower())
-            self.assertIn(str(Path.cwd()), data["instructions"])
             self.assertIn("wabot-maintenance", data["instructions"])
             requests.append(data)
             return web.json_response({"run_id": "run-1"}, status=202)
@@ -222,6 +221,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_maintenance_context_is_scoped_to_the_private_owner_profile(self):
         from wabot.common import maintenance_context
 
+        checkout = Path(self.tmp.name) / "source checkout"
+        (checkout / "src/whatsapp").mkdir(parents=True)
+        (checkout / "src/whatsapp/mod.rs").touch()
+        (checkout / ".git").mkdir()
+        with patch.object(Path, "cwd", return_value=checkout):
+            self.assertIn(str(checkout), instructions(self.route, "maintain"))
+
         friend = next(
             sender for sender in self.cfg["users"] if sender != self.cfg["owner"]
         )
@@ -243,6 +249,19 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(str(Path.cwd()), hint)
         self.cfg["users"][self.cfg["owner"]]["allowed"].remove("ardon")
         self.assertEqual(maintenance_context(other, self.cfg, voice=True), "")
+
+    def test_followup_includes_the_prior_proposal_in_the_same_conversation(self):
+        first = self.submit("How could you improve call endings?", "discuss")
+        self.store.finish(self.row(first), "I can wait longer after a farewell.", [])
+        elsewhere = dict(self.route, session_key="separate-conversation")
+        other = self.store.submit(
+            elsewhere, {"message": {"text": "A separate question"}}, "other"
+        )
+        self.store.finish(self.row(other), "Unrelated reply", [])
+        followup = self.submit("Yes, add that.", "confirm")
+        recent = json.loads(self.row(followup)["body"])["recent_requests"]
+        self.assertEqual(len(recent), 1)
+        self.assertEqual(recent[0]["reply"], "I can wait longer after a farewell.")
 
     async def test_voice_delegates_the_complete_turn_and_keeps_consuming_pcm(self):
         queue = asyncio.Queue()

@@ -108,6 +108,7 @@ def instructions(route, job):
     else:
         text += "Write WhatsApp replies directly, omitting speaker labels. "
     text += (
+        "Use recent_requests and their replies to resolve follow-ups like 'yes, add that'. "
         "An explicit correction, cancellation or status request for an existing job in recent_requests "
         'can be returned as {"job_control":{"action":"steer|stop|status","job":"ID","message":"correction"}}. '
         'If the caller explicitly refers to a file they are about to send, return {"await_attachment":"image|video|audio|voice_note|document|any"} using one kind. '

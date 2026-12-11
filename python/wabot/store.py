@@ -61,7 +61,8 @@ class Store:
                     ),
                 )
             prior = self.db.execute(
-                "SELECT id,state,json_extract(body,'$.message.text') AS text FROM jobs "
+                "SELECT id,state,json_extract(body,'$.message.text') AS text, "
+                "substr(result,1,800) AS reply FROM jobs "
                 "WHERE json_extract(route,'$.session_key')=? ORDER BY created DESC LIMIT 6",
                 (scope,),
             )
@@ -72,6 +73,7 @@ class Store:
                         "job": r["id"][:12],
                         "state": r["state"],
                         "text": (r["text"] or "")[:500],
+                        **({"reply": r["reply"]} if r["reply"] else {}),
                     }
                     for r in prior
                 ],
