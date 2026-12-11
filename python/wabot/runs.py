@@ -14,11 +14,11 @@ from . import profiles, rules
 from .common import (
     BridgeError,
     authorize,
-    contacts,
     data_dir,
     maintenance_context,
     profile_name,
 )
+from .contacts import Directory
 
 
 def endpoint(route):
@@ -116,19 +116,21 @@ def instructions(route, job):
         "For new jobs use ordinary tools and wait for delegated subagents to finish within this run. "
         "For playable files use MP4 H.264/AAC or Ogg Opus for a WhatsApp voice note. "
     )
-    names = sorted(contacts(route["sender"]))
     return text + (
         f"Available input files are supplied with the request. For WhatsApp file delivery write the final artifact into {dest}. "
         "Use FFmpeg, yt-dlp, text_to_speech or the configured SSH tools as appropriate. "
         "When a file or external send is requested, return exactly a JSON object containing summary and deliveries. "
         'Example: {"summary":"The clip is ready.","deliveries":[{"file":"clip.mp4"}]}. '
         "A delivery accepts text, file, voice_note (boolean), and contact (omit for the requester). "
-        f"Private recipient aliases: {json.dumps(names)}. Use a contact only for a specifically requested send. "
+        "The recipient_names field contains address-book data for this request. "
+        "For an explicit request like 'Message Alex Hello', set contact to the recipient as named by the caller "
+        "and text to the requested message. The bridge looks up the name when sending text, media, or a voice note. "
+        "Use the same named delivery even if suggestions are empty. If several contacts match, ask which one. "
         "Ask for clarification when the recipient or attachment is ambiguous. Use plain text for an ordinary answer."
     )
 
 
-def parse_output(route, job, output):
+def parse_output(route, job, output, user_text=""):
     if not isinstance(output, str):
         raise BridgeError("Hermes returned an unsupported result.")
     if route["group_call"]:
@@ -152,16 +154,17 @@ def parse_output(route, job, output):
         summary = str(value.get("summary") or "Hermes finished the task.")
         if not isinstance(value["deliveries"], list) or len(value["deliveries"]) > 8:
             raise BridgeError("Invalid delivery list.")
+        directory = None
         for item in value["deliveries"]:
             if not isinstance(item, dict):
                 raise BridgeError("Invalid delivery.")
             action = dict(
                 kind="send", route=route, contact=item.get("contact"), job=job
             )
-            if action["contact"] and action["contact"] not in contacts(route["sender"]):
-                raise BridgeError("The requested contact is unavailable.")
-            if action["contact"]:
-                action["recipient"] = contacts(route["sender"])[action["contact"]]
+            if item.get("contact") is not None:
+                if directory is None:
+                    directory = Directory.load(route)
+                action["recipient"] = directory.resolve(item["contact"], user_text)
             if item.get("file"):
                 name = item["file"]
                 if (
@@ -216,6 +219,10 @@ async def run_job(store, http, row):
                             "The referenced attachment is no longer available."
                         )
                     file["path"] = str(visible_root(route) / "inputs" / path.name)
+                if not route["group_call"]:
+                    message["recipient_names"] = Directory.load(route).hints(
+                        message.get("message", {}).get("text") or ""
+                    )
                 body["request"] = dict(
                     input=json.dumps(message, ensure_ascii=False),
                     session_id=row["session"],
@@ -296,7 +303,12 @@ async def run_job(store, http, row):
                         route,
                         f".job {command['action']} {command['job']} {command.get('message', '')}",
                     )
-                summary, actions = parse_output(route, row["id"], output)
+                summary, actions = parse_output(
+                    route,
+                    row["id"],
+                    output,
+                    json.loads(row["body"]).get("message", {}).get("text") or "",
+                )
                 store.finish(row, summary, actions)
                 return
             if state in ("failed", "interrupted", "cancelled", "unknown"):

@@ -1,4 +1,5 @@
 pub(crate) mod calls;
+pub(crate) mod contacts;
 mod identity;
 mod inbound;
 mod media;
@@ -62,6 +63,20 @@ pub async fn listen(
         .await
         .context("build WhatsApp connection")?;
     let client = bot.client();
+    let book = Arc::new(contacts::ContactBook::default());
+    let _contacts = client.subscribe_handler(book.clone());
+    let directory = config.data_dir.join("whatsapp-contacts.json");
+    crate::storage::atomic_json(&directory, &serde_json::Value::Null)?;
+    let sync_client = client.clone();
+    let sync_book = book.clone();
+    let contact_sync = async move {
+        loop {
+            if let Err(error) = sync_book.sync(sync_client.clone(), directory.clone()).await {
+                log::warn!("could not publish the WhatsApp contact directory: {error}");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    };
     let (shutdown_tx, shutdown) = watch::channel(false);
     let calls = calls::Calls::new(
         client.clone(),
@@ -77,6 +92,7 @@ pub async fn listen(
         router.clone(),
         client.clone(),
         calls.clone(),
+        book,
         shutdown.clone(),
     ));
     let worker = tokio::spawn(messages::worker(rx, client, config, router, shutdown));
@@ -86,6 +102,7 @@ pub async fn listen(
     let mut finished = false;
     let mut call_result = None;
     tokio::select! {
+        _=contact_sync=>unreachable!(),
         _=&mut bot=>{finished=true;log::warn!("WhatsApp task ended");},
         result=async {outgoing.as_mut().expect("outgoing call").await},if outgoing.is_some()=>{
             call_result=Some(result.context("outgoing task failed").and_then(|r|r));

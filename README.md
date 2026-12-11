@@ -55,10 +55,12 @@ Use an always-on macOS or Linux host with Docker, mise, the Hermes CLI and a Wha
 | “Send me this YouTube clip while we talk.” | Hermes can use yt-dlp and FFmpeg to produce a playable MP4 and deliver it privately. The source must be accessible from the worker. The sample per-file limit is 50 MB. |
 | “Read this task aloud and send me the voice note.” | Hermes can use its configured TTS provider or the worker's local synthesizer, then encode Ogg Opus. WhatsApp voice notes and live Talk voice have independent voice settings. |
 | “Upload this photo to my backup server” or “Check whether FFmpeg is installed on preview.” | Configure a verified SSH host, account and credential for that private profile. Hermes uses its terminal for the transfer, inspection or installation. Provide Docker access on the intended deployment host for repository deployments. |
-| “Message Priya at work that the edit is ready.” | Create `config/contacts.json` from the example with the requester's number and their recipient aliases. The model sees aliases. The bridge resolves the chosen alias and rechecks its number before sending. |
+| “Message Alex Hello” or “Send Alex the edited clip.” | In an owner's DM or direct call, Wabot looks up Alex in the linked WhatsApp account’s saved contacts. If several people match, it asks which one. It checks the selected recipient again before sending. |
 | “Call me if photo-backup has been down ten minutes, but message me overnight.” | The private owner agent can update the same n8n Data Table an operator edits. An unanswered alert call falls back to a private message. |
 
 Hermes supplies its own tools, approval policy, model and skills. The worker image includes FFmpeg, espeak-ng, yt-dlp, Git and an SSH client. Give each operator profile the credentials, destination and permissions needed for its tasks. A non-owner's profile has its own workspace and credentials.
+
+Contact sync follows additions, renames and removals on the account paired with Wabot. When the bot uses a separate number, save the contact on that account to make the name available to the owner. For a private nickname or another caller’s recipients, copy `config/contacts.example.json` to `config/contacts.json` and add aliases under that caller's number. A caller's exact alias takes precedence. Group calls have no access to private recipients.
 
 ## Calls and job control
 

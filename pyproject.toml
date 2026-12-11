@@ -2,7 +2,11 @@
 name = "hermes-wabot"
 version = "0.1.0"
 requires-python = ">=3.11,<3.12"
-dependencies = ["hermes-talk[live]==0.25.0", "av>=14,<17"]
+dependencies = [
+    "hermes-talk[live]==0.25.0",
+    "av>=14,<17",
+    "anyascii>=0.3.3,<0.4",
+]
 
 [tool.uv]
 package = false

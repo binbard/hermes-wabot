@@ -5,7 +5,8 @@ import sys
 
 from aiohttp import ClientSession, ClientTimeout
 
-from .common import BridgeError, emit, policy, profile_name
+from .common import BridgeError, authorize, emit, policy, profile_name
+from .contacts import Directory
 from .runs import api, control
 from .store import Store
 
@@ -21,6 +22,11 @@ async def main(mode):
 
         return await call()
     body = json.load(sys.stdin)
+    if mode == "resolve-contact":
+        authorize(body["route"])
+        directory = Directory(body["route"], body["records"])
+        emit("resolved", recipient=directory.resolve(body["name"]))
+        return
     if mode == "provision":
         from .profiles import provision_requested
 

@@ -68,6 +68,10 @@ class Voice:
         if self.route["group_call"]:
             intro += " This is a shared group call."
         else:
+            intro += (
+                " For a request to message someone or send them a file, delegate the complete caller request to Hermes. "
+                "The WhatsApp bridge can look up a saved recipient by name. Report the delivery result when it arrives."
+            )
             intro += maintenance_context(self.route, authorize(self.route), voice=True)
         try:
             await self.session.connect(

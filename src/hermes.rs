@@ -4,6 +4,7 @@ use crate::{
     conversation::Conversations,
     whatsapp::{
         calls::{Calls, DialFailure},
+        contacts::ContactBook,
         outbound,
     },
 };
@@ -61,6 +62,7 @@ async fn dispatch(
     router: &Conversations,
     client: &Client,
     calls: &Arc<Calls>,
+    book: &ContactBook,
 ) -> Result<String> {
     let route = &action["route"];
     let sender = route["sender"].as_str().context("missing sender")?;
@@ -89,30 +91,55 @@ async fn dispatch(
         })?;
         return Ok(format!("Hermes profile {id}"));
     }
-    let mut number = sender.to_owned();
-    if let Some(alias) = action["contact"].as_str() {
-        let path =
-            std::env::var("WABOT_CONTACTS").unwrap_or_else(|_| "config/contacts.json".into());
-        let directory: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        number = config::phone(
-            directory[sender][alias]
-                .as_str()
-                .context("unknown recipient")?,
-        )?;
-        ensure!(action["recipient"] == number, "recipient changed");
-    }
     if action["kind"] == "call" {
         ensure!(
-            sender == policy.owner && number == sender,
+            sender == policy.owner && action["contact"].is_null(),
             "incident call must target owner"
         );
         calls
-            .dial_with_reason(number, action["text"].as_str().map(str::to_owned))?
+            .dial_with_reason(
+                sender.to_owned(),
+                action["text"].as_str().map(str::to_owned),
+            )?
             .await??;
         return Ok("call completed".into());
     }
     ensure!(action["kind"] == "send", "unknown delivery action");
-    let jid: Jid = format!("{}@s.whatsapp.net", number.trim_start_matches('+')).parse()?;
+    let recipient = if let Some(alias) = action["contact"].as_str() {
+        let records = (sender == policy.owner).then(|| book.snapshot()).flatten();
+        let current = request(
+            config,
+            "resolve-contact",
+            json!({
+                "route": route, "name": alias, "records": records
+            }),
+        )
+        .await?;
+        ensure!(
+            current["recipient"] == action["recipient"],
+            "recipient changed"
+        );
+        current["recipient"]
+            .as_str()
+            .context("missing recipient")?
+            .to_owned()
+    } else {
+        sender.to_owned()
+    };
+    let jid: Jid = if recipient.starts_with('+') {
+        format!(
+            "{}@s.whatsapp.net",
+            config::phone(&recipient)?.trim_start_matches('+')
+        )
+        .parse()?
+    } else {
+        let jid: Jid = recipient.parse()?;
+        ensure!(
+            jid.is_lid() && jid.to_non_ad() == jid,
+            "invalid contact address"
+        );
+        jid
+    };
     let mut receipt = String::new();
     if let Some(name) = action["file"].as_str() {
         let job = action["job"].as_str().context("missing job ID")?;
@@ -152,6 +179,7 @@ pub async fn deliveries(
     router: Arc<Conversations>,
     client: Arc<Client>,
     calls: Arc<Calls>,
+    book: Arc<ContactBook>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let mut child = command(&config, "worker")
@@ -170,8 +198,9 @@ pub async fn deliveries(
                 let Some(line)=line? else {bail!("Hermes supervisor exited")};
                 let request:Value=serde_json::from_str(&line)?;
                 let (config,router,client,calls)=(config.clone(),router.clone(),client.clone(),calls.clone());
+                let book = book.clone();
                 tasks.spawn(async move{
-                    let result=dispatch(&request["action"],&config,&router,&client,&calls).await;
+                    let result=dispatch(&request["action"],&config,&router,&client,&calls,&book).await;
                     let (state,receipt) = match result {
                         Ok(id) => ("sent",id),
                         Err(err) => {

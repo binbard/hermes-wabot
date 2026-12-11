@@ -15,6 +15,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 from wabot.call_session import live_call
 from wabot.common import BridgeError, profile_name
+from wabot.contacts import Directory
 from wabot.lifecycle import CallLifecycle, wants_to_end
 from wabot.rules import validate
 from wabot.runs import instructions, parse_output, run_job, workspace
@@ -172,6 +173,105 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             parse_output(dict(self.route, group_call=True), "test", "Group answer"),
             ("Group answer", []),
         )
+
+    async def test_spoken_named_send_uses_saved_contact_for_text_and_media(self):
+        records = [
+            dict(name="Alex Rao", first_name="एलेक्स", jid="12025550103@s.whatsapp.net"),
+            dict(name="Someone Else", first_name="Someone", jid="9012@lid"),
+        ]
+        path = Path(os.environ["WABOT_DATA_DIR"]) / "whatsapp-contacts.json"
+        path.write_text(json.dumps(records))
+        answer = json.dumps(
+            dict(
+                summary="Done",
+                deliveries=[
+                    dict(contact="एलेक्स", text="Hello"),
+                    dict(contact="Alex", file="clip.mp4"),
+                ],
+            )
+        )
+        with live_call() as session:
+            route = dict(self.route, call_session=session)
+            job = self.store.submit(
+                route,
+                {
+                    "source": "voice",
+                    "message": {"text": "Message एलेक्स Hello and send him the clip."},
+                },
+                "named-call",
+            )
+            with patch(
+                "wabot.runs.api",
+                side_effect=[
+                    {"run_id": "r"},
+                    {"status": "completed", "output": answer},
+                ],
+            ) as api:
+                await run_job(self.store, None, self.row(job))
+            request = api.await_args_list[0].args
+            body = next(
+                value
+                for value in request
+                if isinstance(value, dict) and "input" in value
+            )
+            hints = json.loads(body["input"])["recipient_names"]
+            self.assertEqual(hints["saved"], ["Alex Rao"])
+            self.assertNotIn("12025550103", body["input"])
+            self.daemon.event(dict(type="health", connected=True))
+            with redirect_stdout(StringIO()) as out:
+                self.daemon.dispatch()
+            actions = [
+                json.loads(line)["action"] for line in out.getvalue().splitlines()
+            ]
+            self.assertEqual([a["recipient"] for a in actions], ["+12025550103"] * 2)
+            self.assertEqual(actions[0]["text"], "Hello")
+            self.assertEqual(actions[1]["file"], "clip.mp4")
+
+    def test_contact_ambiguity_changes_and_private_scope(self):
+        def record(name, first, jid):
+            return dict(name=name, first_name=first, jid=jid)
+
+        first = record("Alex Rao", "एलेक्स", "12025550103@s.whatsapp.net")
+        other = record("Alex Shah", "एलेक्स", "12345678@lid")
+        # The contact's first name and the spoken name may use different scripts.
+        self.assertEqual(
+            Directory(self.route, [first]).resolve("Eleks"), "+12025550103"
+        )
+        directory = Directory(self.route, [first, other])
+        for guess in ("Alex", "Alex Rao", "Alex Shah"):
+            with self.assertRaisesRegex(BridgeError, "Alex Rao, Alex Shah"):
+                directory.resolve(guess, "Message एलेक्स Hello")
+        self.assertEqual(
+            directory.resolve("Alex Shah", "Alex Shah please"), "12345678@lid"
+        )
+        self.assertEqual(
+            Directory(self.route, [first, first]).resolve("Alex"), "+12025550103"
+        )
+        same_name = dict(first, jid="12025550104@s.whatsapp.net")
+        with self.assertRaisesRegex(
+            BridgeError, r"Alex Rao \(0103\), Alex Rao \(0104\)"
+        ):
+            Directory(self.route, [first, same_name]).resolve("Alex Rao")
+        self.assertEqual(
+            Directory(self.route, [first, same_name]).resolve("Alex Rao (0104)"),
+            "+12025550104",
+        )
+        with self.assertRaisesRegex(BridgeError, "still syncing"):
+            Directory(self.route, None).resolve("Alex")
+        with self.assertRaisesRegex(BridgeError, "couldn't find"):
+            Directory(self.route, []).resolve("Alex")
+        self.assertEqual(Directory(self.route, None).resolve("priya"), "+12025550102")
+        guest = next(
+            sender for sender in self.cfg["users"] if sender != self.cfg["owner"]
+        )
+        for route in (
+            dict(self.route, sender=guest),
+            dict(self.route, group_call=True),
+        ):
+            scoped = Directory(route, [first])
+            self.assertEqual(scoped.hints("Alex"), {"aliases": [], "saved": []})
+            with self.assertRaisesRegex(BridgeError, "couldn't find"):
+                scoped.resolve("Alex")
 
     async def test_incident_api_dedup_recovery_and_missed_call(self):
         client = await self.http_fixture(self.daemon.app("test"))
