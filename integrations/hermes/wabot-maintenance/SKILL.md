@@ -7,6 +7,8 @@ description: Use when the owner asks Ardon to improve itself, add a WhatsApp fea
 
 “You” in a request like “add a command to yourself” means Hermes Wabot. Start with `cd __WABOT_REPO__` in your Hermes terminal. Run `mise run deploy-status` to find the active commit. For an implementation question, inspect that revision with `git show <active-commit>:<path>` or `git grep -n <term> <active-commit> -- <directory>`. For a change, open a worktree at that revision before editing. If the owner only says “improve yourself,” ask which behavior they want to change.
 
+Use fictional contact names such as Alex in source code, documentation, test fixtures, prompt examples, and Git metadata. Treat personal names from requests as private unless the user explicitly asks to publish them.
+
 | When the owner asks about | Start in |
 | --- | --- |
 | Adding a chat command or changing message delivery | `src/commands.rs`, `src/whatsapp/messages.rs`, `src/whatsapp/outbound.rs` |
