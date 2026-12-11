@@ -49,7 +49,7 @@ Use an always-on macOS or Linux host with Docker, mise, the Hermes CLI and a Wha
 
 | Request | How it runs |
 | --- | --- |
-| “Hand over to Adria.” | Rust checks the caller’s grants and switches the live Talk session on the same WhatsApp call. New calls start on the configured default. |
+| “Hand off to Adria”, “Give the phone to Adria”, or “Adria se baat karao.” | A short tone means the new voice is connected. Keep speaking on the same WhatsApp call. The caller’s grants still apply, and new calls start on the configured default. |
 | “Create Hazel, a patient assistant with a warm voice.” | In a private owner conversation, Hermes chooses a supported voice and writes the persona. The bridge provisions the native private and group profiles. Use `.user grant <phone> hazel` to give access. Granting a friend access may need `mise run profiles --create` to create that person's private home. |
 | “Trim the video I sent, use the audio from my last message, and send the clip here.” | Hermes receives scoped input paths and can run FFmpeg in its worker. The bridge uploads the output and returns a WhatsApp send ID. Replying to the original file distinguishes it from other recent files. A request for a forthcoming file can wait up to two minutes. |
 | “Send me this YouTube clip while we talk.” | Hermes can use yt-dlp and FFmpeg to produce a playable MP4 and deliver it privately. The source must be accessible from the worker. The sample per-file limit is 50 MB. |
@@ -99,6 +99,8 @@ Rust owns [call and message transport](src/whatsapp), [routing](src/conversation
 Integration checks used a native Hermes gateway with a local model fixture to trim a mounted video through the terminal tool and verify the MP4 in the WhatsApp outbox. n8n 2.50.9 ran the published rule and incident workflows against a test receiver. Gatus sent both outage and recovery transitions.
 
 The local tests exercise caller permissions, handovers, promotion to a group, interrupted playback, late attachments, jobs during live audio, delivery receipts and incident recovery. Keep phone acceptance separate. On a test number, verify direct and group audio in both directions, add a participant mid-call, play a delivered clip and voice note, then let an alert call go unanswered. These checks require a real linked device and a subscription-enabled voice session.
+
+To test a spoken handoff with the subscription provider, set `WABOT_HANDOFF_PCM` to a 16 kHz mono PCM16 little-endian recording asking for Adria. Put a second recording named `followup.pcm` beside it, then run `mise exec -- cargo test spoken_request_changes_voice_on_one_call -- --ignored --nocapture`. The test keeps one call session open and checks that Adria hears and answers the follow-up using Vale. If your recognizer consistently spells a name differently, add the observed spelling to that personality’s `aliases` in the private roster and use `.reload`.
 
 ## Let Ardon maintain the bot
 

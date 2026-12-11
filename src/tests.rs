@@ -1,3 +1,4 @@
+mod live_handoff;
 use crate::{
     commands,
     config::{Config, Policy},
@@ -376,6 +377,17 @@ fn voice_knows_only_the_callers_enabled_personalities() {
 #[tokio::test]
 async fn recorded_spoken_requests_reach_the_actual_call_control() {
     for transcript in [
+        "Hand off to Adria.",
+        "Hand-off to Adria.",
+        "Give the phone to Adria.",
+        "Can you please give the phone to Adria?",
+        "Would you pass this phone over to Audrea, please?",
+        "Give the phone to Audria",
+        "Give the phone to Audria,",
+        "Hand off to Audrey",
+        "Give the phone to Audreyia",
+        "Adria se baat karao.",
+        "एगरिया से बात कराओ।",
         "Can you pay call to Adria Hello",
         "Can you please make a call to Adria now?",
         "Would you hand this call over to Adria, thanks?",
@@ -486,6 +498,7 @@ fn hindi_handoffs_respect_permissions_and_do_not_extract_quoted_or_negative_requ
 fn loose_speech_does_not_bypass_authorization_or_extract_narrated_requests() {
     let (_d, _c, r) = fixture();
     assert!(r.handoff(GUEST, "Can you pay call to Adria Hello").is_err());
+    assert!(r.handoff(GUEST, "Give the phone to Audria").is_err());
     assert_eq!(r.resolve(GUEST).unwrap().id, "ardon");
     for text in [
         "Can you not call to Adria Hello",
@@ -494,6 +507,10 @@ fn loose_speech_does_not_bypass_authorization_or_extract_narrated_requests() {
         "Tell me what Adria said",
         "Can you tell Adria to call me?",
         "Can you say hello to Adria?",
+        "Give the phone number to Adria",
+        "Don't give the phone to Adria",
+        "My friend said give the phone to Adria",
+        "Adria se baat mat karao",
         "\"Can you pay call to Adria Hello\"",
     ] {
         assert!(r.handoff(OWNER, text).unwrap().is_none(), "{text}");

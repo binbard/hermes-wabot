@@ -1,6 +1,18 @@
 from fractions import Fraction
+from math import pi, sin
+from struct import pack
 
 import av
+
+
+def handover_chime():
+    """Two 60 ms mono PCM16 frames for the moment the new voice is ready."""
+    for hz in (660, 880):
+        samples = (
+            round(2400 * sin(pi * n / 959) * sin(2 * pi * hz * n / 16000))
+            for n in range(960)
+        )
+        yield pack("<960h", *samples)
 
 
 class PCMFrames:

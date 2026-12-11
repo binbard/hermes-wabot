@@ -439,14 +439,15 @@ pub fn handoff_target(text: &str) -> Option<String> {
         regex::Regex::new(
             r"(?xi)^\s*
         (?:(?:and|ok|okay|hey|hello|hi|um|uh|well|please|i\s+mean)[\s,.…!?-]+|switch[,.…]+\s*)*
-        (?:(?:can|could|may|would)\s+(?:i|you)\s+|i\s+(?:want|would\s+like)\s+to\s+)?
+        (?:(?:can|could|may|would)\s+(?:i|you)\s+(?:please\s+)?|i\s+(?:want|would\s+like)\s+to\s+)?
         (?:switch\s+(?:(?:me|(?:(?:the|this)\s+)?call)\s+)?to
           |(?:talk|speak)\s+(?:with|to)
-          |(?:transfer|hand\s*(?:off|over))\s+(?:(?:the|this)\s+)?(?:call\s+)?to
+          |(?:transfer|hand[\s-]*(?:off|over))\s+(?:(?:the|this)\s+)?(?:(?:call|phone)\s+)?to
+          |(?:give|pass|hand)\s+(?:(?:the|this)\s+)?(?:phone|call)\s+(?:over\s+)?to
           |hand\s+(?:(?:the|this)\s+)?call\s+(?:off|over)\s+to
           |connect\s+me\s+(?:with|to)|call\s+to)
         \s+([\p{L}\p{M}\p{N}_\x20-]{1,48}?)
-        (?:[\s,.…!?]+(?:please|hello|hi|okay|ok))*[\s.!?…]*$",
+        (?:[\s,.…!?]+(?:please|hello|hi|okay|ok))*[\s,.!?…।]*$",
         )
         .unwrap()
     });

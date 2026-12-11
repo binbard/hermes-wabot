@@ -10,7 +10,7 @@ import talk_realtime as rt
 from talk_live_config import LiveConfig, resolve_live_auth
 from talk_live_realtime import LiveRealtimeSession
 
-from .audio import PCMConverter, PCMFrames
+from .audio import PCMConverter, PCMFrames, handover_chime
 from .call_session import live_call
 from .common import BridgeError, authorize, emit, maintenance_context
 from .lifecycle import CallLifecycle
@@ -24,7 +24,9 @@ def subscription(voice):
 
 
 class Voice:
-    def __init__(self, route, store, session_factory=LiveRealtimeSession):
+    def __init__(
+        self, route, store, session_factory=LiveRealtimeSession, *, handover=False
+    ):
         self.route = dict(route)
         self.store = store
         self.session_factory = session_factory
@@ -36,6 +38,7 @@ class Voice:
         self.pending = {}
         self.seen = deque(maxlen=128)
         self.finished = False
+        self.handover = handover
 
     def push(self, message):
         if message["type"] == "audio":
@@ -56,7 +59,10 @@ class Voice:
         names = ", ".join(self.route["available_personalities"])
         intro = (
             f"You are {self.route['name']}. {self.route['instructions']} Speak in {self.route['language']}. "
-            f"Available handovers: {names}. Let the app switch agents. Delegate real work to Hermes. "
+            f"The other voices on this WhatsApp call are selected by name. Available handovers: {names}. "
+            "When the caller asks to hand off, give someone the phone, or speak with another personality, "
+            "let the app switch the live session and let the destination greet the caller. "
+            "Delegate other work to Hermes. "
             "Continue listening while jobs run. Say a brief farewell when the conversation is finished."
         )
         if self.route["group_call"]:
@@ -85,6 +91,17 @@ class Voice:
                     + reason,
                     "message",
                 )
+            elif self.handover:
+                await self.context(
+                    f"The caller has switched to you on this same call. Introduce yourself briefly as {self.route['name']} and continue.",
+                    "instructions",
+                )
+                for frame in handover_chime():
+                    emit(
+                        "audio",
+                        data=base64.b64encode(frame).decode(),
+                        session_key=self.route["session_key"],
+                    )
             else:
                 await self.context(
                     "Greet the caller briefly in character.", "instructions"
@@ -326,7 +343,12 @@ async def call():
                 active.cancel()
                 with suppress(asyncio.CancelledError):
                     await active
-                next_voice = Voice(msg["settings"], store)
+                settings = msg["settings"]
+                next_voice = Voice(
+                    settings,
+                    store,
+                    handover=settings["personality"] != voice.route["personality"],
+                )
                 if (
                     voice.route["sender"] == next_voice.route["sender"]
                     and voice.route.get("audience") == next_voice.route.get("audience")

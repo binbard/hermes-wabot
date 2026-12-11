@@ -100,12 +100,15 @@ pub async fn receive_bridge(
                 if switching.load(Ordering::Acquire) && event["role"] == "assistant" {
                     continue;
                 }
-                if let Some(tx) = &events {
-                    let _ = tx.try_send(event.clone());
-                }
                 let _text = event["text"].as_str().context("missing transcript text")?;
                 match event["role"].as_str() {
-                    Some("user") => {}
+                    Some("user") => {
+                        if let Some(tx) = &events {
+                            tx.send(event)
+                                .await
+                                .context("route completed caller turn")?;
+                        }
+                    }
                     Some("assistant") => {}
                     _ => bail!("unknown voice transcript role"),
                 }
