@@ -45,6 +45,8 @@ pub struct User {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default, rename = "owner_dm_alerts", skip_serializing)]
+    _retired_alert_setting: Option<bool>,
     pub owner: String,
     pub device_name: String,
     pub accept_video_calls: bool,

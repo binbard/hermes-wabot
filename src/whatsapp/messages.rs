@@ -6,16 +6,16 @@ use crate::{
     hermes,
 };
 use anyhow::Result;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use whatsapp_rust::prelude::*;
 
 pub struct Messages {
-    tx: mpsc::Sender<InboundMessage>,
+    tx: mpsc::Sender<(InboundMessage, f64)>,
 }
 impl Messages {
-    pub fn new(tx: mpsc::Sender<InboundMessage>) -> Self {
+    pub fn new(tx: mpsc::Sender<(InboundMessage, f64)>) -> Self {
         Self { tx }
     }
 }
@@ -30,18 +30,96 @@ impl EventHandler for Messages {
                 if !chat.is_pn() && !chat.is_lid() {
                     continue;
                 }
-                if self.tx.try_send(inbound.clone()).is_err() {
+                if self
+                    .tx
+                    .try_send((inbound.clone(), super::timestamp()))
+                    .is_err()
+                {
                     log::warn!("message queue full; an inbound event was skipped");
                 }
             }
         }
     }
 }
+/// Index ordinary DMs without downloading other callers' files or granting them a bot turn.
+fn inbox_event(
+    inbound: &InboundMessage,
+    number: Option<&str>,
+    owner: &str,
+    observed: f64,
+) -> Option<Value> {
+    let info = &inbound.info;
+    let source = &info.source;
+    if number == Some(owner)
+        || source.is_from_me
+        || source.is_group
+        || !(source.chat.is_pn() || source.chat.is_lid())
+    {
+        return None;
+    }
+    let msg = inbound.message.get_base_message();
+    let kind = if inbound.message.is_view_once()
+        || inbound.message.is_ephemeral()
+        || msg
+            .context_info()
+            .is_some_and(|c| c.expiration.unwrap_or(0) > 0)
+    {
+        "disappearing message"
+    } else if msg.image_message.as_option().is_some() {
+        "image"
+    } else if msg.video_message.as_option().is_some() {
+        "video"
+    } else if msg.audio_message.as_option().is_some() {
+        "audio"
+    } else if msg.document_message.as_option().is_some() {
+        "document"
+    } else if msg.sticker_message.as_option().is_some() {
+        "sticker"
+    } else if msg.contact_message.as_option().is_some()
+        || msg.contacts_array_message.as_option().is_some()
+    {
+        "contact"
+    } else if msg.location_message.as_option().is_some()
+        || msg.live_location_message.as_option().is_some()
+    {
+        "location"
+    } else if msg.reaction_message.as_option().is_some() {
+        "reaction"
+    } else if msg.poll_creation_message.as_option().is_some()
+        || msg.poll_creation_message_v3.as_option().is_some()
+    {
+        "poll"
+    } else if msg.text_content().is_some_and(|s| !s.is_empty()) {
+        "text"
+    } else {
+        return None;
+    };
+    let text = if kind == "disappearing message" {
+        ""
+    } else {
+        msg.text_content()
+            .or_else(|| msg.get_caption())
+            .or_else(|| msg.reaction_message.as_option()?.text.as_deref())
+            .unwrap_or("")
+    };
+    let lid = [Some(&source.chat), source.sender_alt.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|j| j.is_lid())
+        .map(|j| j.to_non_ad().to_string());
+    Some(
+        json!({"type":"inbox", "owner":owner, "peer":number.or(lid.as_deref())?, "lid":lid,
+        "message_id":info.id.as_str(), "timestamp":info.timestamp.timestamp(), "observed":observed,
+        "kind":kind, "text":text.chars().take(65536).collect::<String>()}),
+    )
+}
+
 pub async fn worker(
-    mut rx: mpsc::Receiver<InboundMessage>,
+    mut rx: mpsc::Receiver<(InboundMessage, f64)>,
     client: Arc<Client>,
     config: Arc<Config>,
     router: Arc<Conversations>,
+    inbox: mpsc::Sender<Value>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
@@ -52,10 +130,13 @@ pub async fn worker(
             biased;
             _=shutdown.changed()=>break,
             Some(done)=tasks.join_next(),if !tasks.is_empty()=>{if done.is_err(){log::warn!("message task stopped unexpectedly");}},
-            Some(inbound)=rx.recv(),if tasks.len()<64=>{
-                let client=client.clone();let config=config.clone();let router=router.clone();let shutdown=shutdown.clone();let slots=slots.clone();
+            Some((inbound, observed))=rx.recv(),if tasks.len()<64=>{
+                let client=client.clone();let config=config.clone();let router=router.clone();let shutdown=shutdown.clone();let slots=slots.clone();let inbox=inbox.clone();
                 tasks.spawn(async move {
-                    let Some(number)=identity::number(&client,&inbound.info.source.chat,inbound.info.source.sender_alt.as_ref()).await else {return;};
+                    let number=identity::number(&client,&inbound.info.source.chat,inbound.info.source.sender_alt.as_ref()).await;
+                    if let Some(event)=inbox_event(&inbound,number.as_deref(),&router.policy().owner,observed)
+                        && inbox.send(event).await.is_err() {log::warn!("inbox supervisor stopped");}
+                    let Some(number)=number else {return;};
                     if router.resolve(&number).is_err(){return;}
                     let body=inbound.message.get_base_message().text_content().unwrap_or("");
                     let control=body.starts_with('.') || handoff_target(body).is_some();
@@ -156,4 +237,78 @@ async fn handle(
     let settings = route.settings();
     hermes::request(config,"submit",json!({"route":settings,"key":inbound.info.id.as_str(),"body":{"message":content.value,"files":content.files}})).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use whatsapp_rust::wacore::types::message::{MessageInfo, MessageSource};
+
+    #[test]
+    fn inbox_indexes_authenticated_direct_messages_and_media_captions() {
+        let jid: Jid = "91999@lid".parse().unwrap();
+        let source = MessageSource {
+            chat: jid.clone(),
+            sender: jid,
+            ..Default::default()
+        };
+        let make = |source: MessageSource, msg: wa::Message| {
+            InboundMessage::builder()
+                .info(Arc::new(MessageInfo {
+                    source,
+                    id: "m1".into(),
+                    ..Default::default()
+                }))
+                .message(Arc::new(msg))
+                .build()
+        };
+        let photo = |once| wa::Message {
+            image_message: wa::message::ImageMessage {
+                caption: Some("a link".into()),
+                view_once: Some(once),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let event =
+            |source, msg, number| inbox_event(&make(source, msg), number, "+12025550100", 1.0);
+        let e = event(source.clone(), photo(false), Some("+12025550199")).unwrap();
+        assert_eq!(e["kind"], "image");
+        assert_eq!(e["text"], "a link");
+        assert_eq!(e["peer"], "+12025550199");
+        assert_eq!(e["lid"], "91999@lid");
+        assert_eq!(
+            event(source.clone(), photo(true), None).unwrap()["text"],
+            ""
+        );
+        assert_eq!(
+            event(source.clone(), wa::Message::text("Hi"), None).unwrap()["peer"],
+            "91999@lid"
+        );
+        assert!(event(source.clone(), wa::Message::default(), None).is_none());
+        assert!(event(source.clone(), photo(false), Some("+12025550100")).is_none());
+        assert!(
+            event(
+                MessageSource {
+                    is_group: true,
+                    ..source.clone()
+                },
+                photo(false),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            event(
+                MessageSource {
+                    is_from_me: true,
+                    ..source
+                },
+                photo(false),
+                None
+            )
+            .is_none()
+        );
+    }
 }

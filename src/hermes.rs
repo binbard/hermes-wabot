@@ -63,7 +63,7 @@ async fn dispatch(
     client: &Client,
     calls: &Arc<Calls>,
     book: &ContactBook,
-) -> Result<String> {
+) -> Result<(String, Option<f64>)> {
     let route = &action["route"];
     let sender = route["sender"].as_str().context("missing sender")?;
     let id = route["personality"].as_str().context("missing agent")?;
@@ -73,6 +73,9 @@ async fn dispatch(
         route["agent"] == personality.agent && route["group_call"] == false,
         "private delivery permission changed"
     );
+    if action["owner_inbox"] == true || action["watch_reply"] == true {
+        ensure!(sender == policy.owner, "private inbox access changed");
+    }
     if action["kind"] == "create_profile" {
         ensure!(
             sender == policy.owner,
@@ -89,7 +92,7 @@ async fn dispatch(
             policy.personalities.insert(id.to_owned(), persona);
             Ok(())
         })?;
-        return Ok(format!("Hermes profile {id}"));
+        return Ok((format!("Hermes profile {id}"), None));
     }
     if action["kind"] == "call" {
         ensure!(
@@ -102,7 +105,7 @@ async fn dispatch(
                 action["text"].as_str().map(str::to_owned),
             )?
             .await??;
-        return Ok("call completed".into());
+        return Ok(("call completed".into(), None));
     }
     ensure!(action["kind"] == "send", "unknown delivery action");
     let recipient = if let Some(alias) = action["contact"].as_str() {
@@ -140,7 +143,7 @@ async fn dispatch(
         );
         jid
     };
-    let mut receipt = String::new();
+    let mut receipt = None;
     if let Some(name) = action["file"].as_str() {
         let job = action["job"].as_str().context("missing job ID")?;
         ensure!(
@@ -157,21 +160,25 @@ async fn dispatch(
             .join("workspaces")
             .join(format!("{:x}", Sha256::digest(scope.as_bytes())))
             .join("outputs");
-        receipt = outbound::file(
-            client,
-            &jid,
-            &root,
-            job,
-            name,
-            policy.media_max_mb * 1024 * 1024,
-            action["voice_note"] == true,
-        )
-        .await?;
+        receipt = Some(
+            outbound::file(
+                client,
+                &jid,
+                &root,
+                job,
+                name,
+                policy.media_max_mb * 1024 * 1024,
+                action["voice_note"] == true,
+            )
+            .await?,
+        );
     }
     if let Some(body) = action["text"].as_str() {
-        receipt = outbound::send_text(client, &jid, body).await?;
+        let (id, since) = outbound::send_text(client, &jid, body).await?;
+        receipt = Some((id, receipt.map_or(since, |(_, first)| first)));
     }
-    Ok(receipt)
+    let (id, since) = receipt.context("empty delivery")?;
+    Ok((id, Some(since)))
 }
 
 pub async fn deliveries(
@@ -180,6 +187,7 @@ pub async fn deliveries(
     client: Arc<Client>,
     calls: Arc<Calls>,
     book: Arc<ContactBook>,
+    mut inbox: tokio::sync::mpsc::Receiver<Value>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let mut child = command(&config, "worker")
@@ -193,6 +201,7 @@ pub async fn deliveries(
         let reply = tokio::select! {
             _=shutdown.changed()=>return Ok(()),
             _=heartbeat.tick()=>json!({"type":"health","connected":client.is_connected() && client.is_logged_in()}),
+            Some(event)=inbox.recv()=>event,
             Some(result)=tasks.join_next()=>result.context("delivery task stopped")?,
             line=lines.next_line()=>{
                 let Some(line)=line? else {bail!("Hermes supervisor exited")};
@@ -201,15 +210,15 @@ pub async fn deliveries(
                 let book = book.clone();
                 tasks.spawn(async move{
                     let result=dispatch(&request["action"],&config,&router,&client,&calls,&book).await;
-                    let (state,receipt) = match result {
-                        Ok(id) => ("sent",id),
+                    let (state,receipt,since) = match result {
+                        Ok((id,since)) => ("sent",id,since),
                         Err(err) => {
                             log::warn!("WhatsApp delivery failed: {err}");
                             let state = err.downcast_ref::<DialFailure>().map_or("failed", |err| err.0);
-                            (state,"Delivery did not complete".into())
+                            (state,"Delivery did not complete".into(),None)
                         }
                     };
-                    json!({"type":"receipt","id":request["id"],"state":state,"receipt":receipt})
+                    json!({"type":"receipt","id":request["id"],"state":state,"receipt":receipt,"since":since})
                 });
                 continue;
             }

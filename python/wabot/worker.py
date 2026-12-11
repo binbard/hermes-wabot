@@ -11,7 +11,7 @@ import time
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from . import incidents
+from . import inbox, incidents
 from .call_session import call_is_live
 from .common import BridgeError, data_dir, emit, policy
 from .runs import run_job
@@ -37,6 +37,7 @@ class Supervisor:
         self.last_heartbeat = 0
         self.jobs = {}
         incidents.initialize(store.db)
+        inbox.initialize(store.db)
 
     def ready(self):
         return self.connected and time.monotonic() - self.last_heartbeat < 10
@@ -45,8 +46,12 @@ class Supervisor:
         if event["type"] == "health":
             self.connected = event["connected"] is True
             self.last_heartbeat = time.monotonic()
+        elif event["type"] == "inbox":
+            inbox.record(self.store, event)
         elif event["type"] == "receipt":
-            self.store.receipt(event["id"], event["state"], event["receipt"])
+            self.store.receipt(
+                event["id"], event["state"], event["receipt"], event.get("since")
+            )
             if event["state"] in (
                 "failed",
                 "busy",
@@ -144,6 +149,10 @@ class Supervisor:
     def prune(self):
         cutoff = time.time() - 7 * 86400
         db = self.store.db
+        with db:
+            db.execute(
+                "DELETE FROM inbox WHERE stamp<?", (time.time() - inbox.RETENTION,)
+            )
         # Retain files while work or outbound delivery can still use them.
         if (
             db.execute("SELECT 1 FROM jobs WHERE state!='finished' LIMIT 1").fetchone()

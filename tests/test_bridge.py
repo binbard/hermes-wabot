@@ -8,11 +8,12 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import talk_realtime as rt
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
+from wabot import inbox
 from wabot.call_session import live_call
 from wabot.common import BridgeError, profile_name
 from wabot.contacts import Directory
@@ -226,6 +227,223 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([a["recipient"] for a in actions], ["+12025550103"] * 2)
             self.assertEqual(actions[0]["text"], "Hello")
             self.assertEqual(actions[1]["file"], "clip.mp4")
+
+    def incoming(self, peer, text, ident, stamp=None, **extra):
+        now = time.time() if stamp is None else stamp
+        event = dict(
+            type="inbox",
+            owner=self.cfg["owner"],
+            peer=peer,
+            kind="text",
+            text=text,
+            message_id=ident,
+            timestamp=int(now),
+            observed=now,
+        )
+        self.daemon.event(event | extra)
+
+    async def test_private_call_looks_up_an_earlier_link_and_resumes_original_job(self):
+        from datetime import date, datetime
+
+        alex = "+12025550199"
+        Path(os.environ["WABOT_CONTACTS"]).write_text(
+            json.dumps({self.cfg["owner"]: {"Alex": alex}})
+        )
+        last_night = datetime.combine(date.today(), datetime.min.time()).timestamp() - 1
+        now = time.time()
+        link = "https://youtu.be/demo"
+        self.incoming(alex, link, "earlier", last_night, lid="1234@lid")
+        self.incoming(alex, link, "earlier", last_night, lid="1234@lid")
+        self.incoming(alex, "OK", "latest", now)
+        self.incoming("+12025550198", "secret unrelated content", "other", now)
+        self.incoming(self.cfg["owner"], "own request", "owner", now)
+        self.incoming(alex, "expired", "expired", now - 9 * 86400)
+
+        def query(**q):
+            return inbox.lookup(self.store.db, self.route, q, "Alex")
+
+        self.assertEqual(query(period="today")["total"], 2)
+        self.assertEqual(
+            query(contact="Alex", limit=1)["newest_first"][0]["text"], "OK"
+        )
+        self.assertEqual(query(contact="1234@lid")["total"], 1)
+        self.assertEqual(
+            self.store.db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0
+        )
+        for route in (
+            dict(self.route, group_call=True),
+            dict(self.route, sender="+12025550101", personality="dumo", agent="dumo"),
+        ):
+            with self.assertRaises(BridgeError):
+                inbox.lookup(self.store.db, route, {}, "today")
+        with live_call() as token:
+            route = dict(self.route, call_session=token)
+            words = (
+                "Download the video from the YouTube link Alex sent and send it to me."
+            )
+            job = self.store.submit(
+                route, dict(source="voice", message=dict(text=words)), "lookup"
+            )
+            response = dict(
+                inbox_query=dict(contact="Alex", link_hosts=["youtube.com", "youtu.be"])
+            )
+            final = dict(summary="Video ready", deliveries=[dict(file="clip.mp4")])
+            with patch(
+                "wabot.runs.api",
+                side_effect=[
+                    {"run_id": "r1"},
+                    {"status": "completed", "output": json.dumps(response)},
+                    {"run_id": "r2"},
+                    {"status": "completed", "output": json.dumps(final)},
+                ],
+            ) as api:
+                await run_job(self.store, None, self.row(job))
+                await run_job(self.store, None, self.row(job))
+            first, second = (api.await_args_list[n].args for n in (0, 2))
+            self.assertNotEqual(
+                first[5]["Idempotency-Key"], second[5]["Idempotency-Key"]
+            )
+            self.assertNotIn(link, first[4]["input"])
+            self.assertNotIn("secret unrelated content", second[4]["input"])
+            body = json.loads(second[4]["input"])
+            self.assertEqual(body["message"]["text"], words)
+            self.assertEqual(body["inbox_result"]["newest_first"][0]["links"], [link])
+            actions = [
+                json.loads(r[0])
+                for r in self.store.db.execute("SELECT action FROM outbox")
+            ]
+            self.assertEqual(actions[0]["file"], "clip.mp4")
+            self.assertIsNone(actions[0].get("recipient"))
+            self.assertTrue(actions[0]["owner_inbox"])
+
+    def test_watched_send_notifies_once_after_success_even_if_reply_precedes_receipt(
+        self,
+    ):
+        route = self.route
+        text = json.dumps(
+            dict(deliveries=[dict(file="meme.png", contact="Priya", watch_reply=True)])
+        )
+        action = parse_output(
+            route, "a" * 64, text, "Send Priya the meme and tell me if she replies."
+        )[1][0]
+        peer = action["recipient"]
+        now = time.time()
+        self.incoming(peer, "Before the send", "old", now - 5)
+        self.daemon.event(dict(type="health", connected=True))
+
+        def sent(key, state, action=action):
+            with self.store.db:
+                self.store.enqueue(key, action)
+            with redirect_stdout(StringIO()):
+                self.daemon.dispatch()
+            self.daemon.event(
+                dict(type="receipt", id=key, state=state, receipt="receipt", since=now)
+            )
+
+        sent("failed", "failed")
+        sent("ordinary", "sent", dict(action, watch_reply=False))
+        self.incoming("+12025550111", "Someone else", "someone", now + 0.1)
+        self.assertFalse(
+            self.store.db.execute("SELECT 1 FROM reply_watches").fetchone()
+        )
+        self.incoming(peer, "Nice meme", "early", now + 0.2)
+        sent("watched", "sent")
+        self.incoming(peer, "Nice meme", "early", now + 0.2)
+        self.incoming(peer, "One more", "later", now + 0.3)
+        notices = self.store.db.execute(
+            "SELECT action FROM outbox WHERE id LIKE 'inbox-reply-%'"
+        ).fetchall()
+        self.assertEqual(len(notices), 1)
+        msg = json.loads(notices[0][0])
+        self.assertEqual(msg["route"]["sender"], self.cfg["owner"])
+        self.assertEqual(msg["text"], "Priya replied: Nice meme")
+        self.assertFalse(
+            self.store.db.execute("SELECT 1 FROM reply_watches").fetchone()
+        )
+        # A second send can wait across a worker restart, only for future messages.
+        now += 4
+        sent("later-watch", "sent")
+        restarted = Store()
+        try:
+            restarted.recover()
+            daemon = Supervisor(restarted)
+            daemon.event(
+                dict(
+                    type="inbox",
+                    owner=self.cfg["owner"],
+                    peer=peer,
+                    kind="sticker",
+                    text="",
+                    message_id="sticker",
+                    timestamp=int(now + 1),
+                    observed=now + 1,
+                )
+            )
+            self.assertIn(
+                "[sticker]",
+                restarted.db.execute(
+                    "SELECT action FROM outbox WHERE id LIKE 'inbox-reply-%' ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()[0],
+            )
+        finally:
+            restarted.db.close()
+
+    async def test_reply_watch_speaks_only_on_the_originating_live_call_then_falls_back_to_dm(
+        self,
+    ):
+        now = time.time()
+        self.daemon.event(dict(type="health", connected=True))
+        for mode in ("speak", "hangup"):
+            with live_call() as token:
+                route = dict(self.route, call_session=token)
+                action = dict(
+                    kind="send",
+                    route=route,
+                    contact="Priya",
+                    recipient="+12025550102",
+                    text="Hi",
+                    watch_reply=True,
+                )
+                with self.store.db:
+                    self.store.enqueue(mode, action)
+                with redirect_stdout(StringIO()):
+                    self.daemon.dispatch()
+                self.daemon.event(
+                    dict(type="receipt", id=mode, state="sent", receipt="id", since=now)
+                )
+                self.incoming("+12025550102", "A reply", mode, now + 1)
+                self.assertIsNone(
+                    self.store.take_call_reply("inbox-reply", "another-call")
+                )
+                with redirect_stdout(StringIO()) as out:
+                    self.daemon.dispatch()
+                self.assertEqual(out.getvalue(), "")
+                if mode == "speak":
+                    voice = Voice(route, self.store)
+                    voice.context = AsyncMock()
+                    voice.life.start()
+                    task = asyncio.create_task(voice.watch())
+                    try:
+                        for _ in range(50):
+                            if voice.context.await_count:
+                                break
+                            await asyncio.sleep(0.02)
+                        self.assertIn(
+                            "Priya replied: A reply", voice.context.await_args.args[0]
+                        )
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+            with redirect_stdout(StringIO()) as out:
+                self.daemon.dispatch()
+            if mode == "speak":
+                self.assertEqual(out.getvalue(), "")
+            else:
+                self.assertEqual(
+                    json.loads(out.getvalue())["action"]["text"],
+                    "Priya replied: A reply",
+                )
+            now += 5
 
     def test_contact_ambiguity_changes_and_private_scope(self):
         def record(name, first, jid):

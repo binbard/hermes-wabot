@@ -13,10 +13,11 @@ pub async fn text(client: &Client, to: &Jid, body: &str) -> Result<()> {
     send_text(client, to, body).await.map(|_| ())
 }
 
-pub async fn send_text(client: &Client, to: &Jid, body: &str) -> Result<String> {
+pub async fn send_text(client: &Client, to: &Jid, body: &str) -> Result<(String, f64)> {
     let mut receipt = String::new();
     // Split on UTF-8 characters, never inside a code point.
     let chars: Vec<_> = body.chars().collect();
+    let since = super::timestamp();
     for chunk in chars.chunks(3500) {
         receipt = tokio::time::timeout(
             Duration::from_secs(30),
@@ -27,7 +28,7 @@ pub async fn send_text(client: &Client, to: &Jid, body: &str) -> Result<String> 
         .map_err(|_| anyhow::anyhow!("WhatsApp could not send the reply"))?
         .message_id;
     }
-    Ok(receipt)
+    Ok((receipt, since))
 }
 fn open_output(root: &Path, job: &str, name: &str, maximum: u64) -> Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, open, openat};
@@ -65,7 +66,7 @@ pub async fn file(
     name: &str,
     maximum: u64,
     ptt: bool,
-) -> Result<String> {
+) -> Result<(String, f64)> {
     use tokio::io::AsyncReadExt;
     let opened = open_output(root, job, name, maximum)?;
     let path = Path::new(name);
@@ -122,10 +123,11 @@ pub async fn file(
             },
         ),
     };
+    let since = super::timestamp();
     let id = tokio::time::timeout(Duration::from_secs(30), client.send_message(to, message))
         .await
         .context("WhatsApp media reply timed out")??;
-    Ok(id.message_id)
+    Ok((id.message_id, since))
 }
 
 fn media_format(extension: &str, bytes: &[u8]) -> (MediaType, &'static str) {

@@ -13,6 +13,13 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use whatsapp_rust::{prelude::*, wacore::store::DevicePropsOverride};
 
+pub(crate) fn timestamp() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
 pub fn prepare_relink(config: &Config) -> Result<()> {
     if let Some(backup) = session::archive(&config.whatsapp_db)? {
         log::info!(
@@ -87,15 +94,19 @@ pub async fn listen(
     let call_subscription = client.subscribe_handler(calls.clone());
     let (tx, rx) = mpsc::channel(128);
     let message_subscription = client.subscribe_handler(Arc::new(messages::Messages::new(tx)));
+    let (inbox_tx, inbox_rx) = mpsc::channel(128);
     let mut delivery = tokio::spawn(crate::hermes::deliveries(
         config.clone(),
         router.clone(),
         client.clone(),
         calls.clone(),
         book,
+        inbox_rx,
         shutdown.clone(),
     ));
-    let worker = tokio::spawn(messages::worker(rx, client, config, router, shutdown));
+    let worker = tokio::spawn(messages::worker(
+        rx, client, config, router, inbox_tx, shutdown,
+    ));
     let mut bot = bot.spawn();
     let mut outgoing = outgoing.map(|number| calls.dial(number)).transpose()?;
     log::info!("listening for messages and direct/group calls; Ctrl+C stops Hermes");

@@ -56,11 +56,16 @@ Use an always-on macOS or Linux host with Docker, mise, the Hermes CLI and a Wha
 | “Read this task aloud and send me the voice note.” | Hermes can use its configured TTS provider or the worker's local synthesizer, then encode Ogg Opus. WhatsApp voice notes and live Talk voice have independent voice settings. |
 | “Upload this photo to my backup server” or “Check whether FFmpeg is installed on preview.” | Configure a verified SSH host, account and credential for that private profile. Hermes uses its terminal for the transfer, inspection or installation. Provide Docker access on the intended deployment host for repository deployments. |
 | “Message Alex Hello” or “Send Alex the edited clip.” | In an owner's DM or direct call, Wabot looks up Alex in the linked WhatsApp account’s saved contacts. If several people match, it asks which one. It checks the selected recipient again before sending. |
+| “What did Alex last send?” or “Any new WhatsApp messages today?” | Ask in your private owner chat or call. Wabot looks up incoming DMs from the last seven days, including senders without agent access. Today uses the bot host's local calendar. |
+| “Download the video from the YouTube link Alex sent and send it to me.” | Hermes looks up the link in Alex’s messages, uses the existing download tools and sends the result to you. You can keep talking during the download. |
+| “Send this meme to Alex and tell me if he replies.” | After WhatsApp accepts the send, Wabot watches for Alex’s next incoming DM and gives you one update with the text or attachment type. If you asked during a call, you hear it there while that session is open. Later replies reach your private chat. |
 | “Call me if photo-backup has been down ten minutes, but message me overnight.” | The private owner agent can update the same n8n Data Table an operator edits. An unanswered alert call falls back to a private message. |
 
 Hermes supplies its own tools, approval policy, model and skills. The worker image includes FFmpeg, espeak-ng, yt-dlp, Git and an SSH client. Give each operator profile the credentials, destination and permissions needed for its tasks. A non-owner's profile has its own workspace and credentials.
 
 Contact sync follows additions, renames and removals on the account paired with Wabot. When the bot uses a separate number, save the contact on that account to make the name available to the owner. For a private nickname or another caller’s recipients, copy `config/contacts.example.json` to `config/contacts.json` and add aliases under that caller's number. A caller's exact alias takes precedence. Group calls have no access to private recipients.
+
+The owner inbox starts collecting when this release connects. It records text, captions and attachment types from other people’s direct messages to the linked account. A view-once or disappearing message contributes only its type. Reply watches survive restarts and finish after the first matching reply.
 
 ## Calls and job control
 

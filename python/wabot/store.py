@@ -5,7 +5,8 @@ import json
 import sqlite3
 import time
 
-from .common import BridgeError, authorize, data_dir
+from . import inbox
+from .common import BridgeError, authorize, data_dir, policy
 
 
 class Store:
@@ -178,6 +179,8 @@ class Store:
         if not row:
             return None
         action = json.loads(row["action"])
+        if action.get("owner_inbox") and action["route"]["sender"] != policy()["owner"]:
+            return None
         text = self.delivery_summary(action.get("after", []), action["text"])
         if text is None:
             return None
@@ -207,14 +210,27 @@ class Store:
                 (text, row["id"]),
             )
 
-    def receipt(self, key, state, receipt):
+    def receipt(self, key, state, receipt, since=None):
         with self.db:
-            self.db.execute(
+            changed = self.db.execute(
                 "UPDATE outbox SET state=?,receipt=? WHERE id=? AND state='dispatching'",
                 (state, receipt, key),
-            )
+            ).rowcount
+            if changed and state == "sent" and since is not None:
+                action = json.loads(
+                    self.db.execute(
+                        "SELECT action FROM outbox WHERE id=?", (key,)
+                    ).fetchone()[0]
+                )
+                if action.get("watch_reply"):
+                    inbox.arm(self, action, since)
 
     def recover(self):
+        # Discard pending blanket alerts left by the retired notification release.
+        with self.db:
+            self.db.execute(
+                "UPDATE outbox SET state='superseded' WHERE id LIKE 'dm-alert-%' AND state='queued'"
+            )
         # Delivery across a disconnect has an ambiguous remote outcome. Never resend blindly.
         with self.db:
             self.db.execute(
